@@ -11,18 +11,22 @@ restarting or reloading the interface.
 ## Installation
 
 1. Install the addon at `Interface\AddOns\RaidVisualsLive`.
-2. Build `Native\RaidVisualsLive.dll` with Visual Studio 2019 x86 build tools,
-   or use `Native\build.cmd`.
-3. With WoW closed, copy the DLL to the client root.
-4. Add `RaidVisualsLive.dll` to `dlls.txt`, after `ClassicAPI.dll`, when using
-   VanillaFixes.
-5. Launch normally and use `/rv`.
+2. Close WoW.
+3. Double-click `install_dependencies.bat`.
+4. Launch normally and use `/rv`.
 
-Do not remove or replace existing `dlls.txt` entries. The DLL is
-signature-gated and declines to install when its checked Octo client functions
-differ.
+The installer detects a standard OctoWoW AddOns layout, or asks for the folder
+containing `WoW.exe`. It downloads the DLL from the latest GitHub release,
+verifies that it is a 32-bit Windows DLL, copies it to the WoW root, and adds it
+to `dlls.txt` after `ClassicAPI.dll`. Existing `dlls.txt` entries are preserved
+and the original file is backed up before its first change.
 
-## Build
+No Visual Studio, command-line knowledge, or manual `dlls.txt` edit is required
+for normal installation. The installer does not launch the game or change
+antivirus settings. If the DLL disappears after copying, check Windows Security
+Protection History/quarantine and rerun it only if you trust the release.
+
+## Building from source
 
 From a Visual Studio 2019 x86 developer environment:
 

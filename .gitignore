@@ -3,4 +3,5 @@ Native/*.lib
 Native/*.exp
 Native/*.obj
 Native/*.pdb
+dependencies/*.dll
 *.log
