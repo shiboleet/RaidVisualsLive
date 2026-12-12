@@ -8,6 +8,10 @@ model-opacity control. Friendly includes the local player's own casts. Settings
 are applied to rings already visible and to newly created rings without
 restarting or reloading the interface.
 
+![RaidVisuals Live controls](screenshots/raidvisuals-menu.png)
+
+![Friendly Hurricane ring hidden while another AoE remains visible](screenshots/hurricane-ring.png)
+
 ## Installation
 
 1. Install the addon at `Interface\AddOns\RaidVisualsLive`.
