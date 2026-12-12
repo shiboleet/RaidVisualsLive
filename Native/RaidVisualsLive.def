@@ -1,0 +1,3 @@
+LIBRARY RaidVisualsLive
+EXPORTS
+    Load

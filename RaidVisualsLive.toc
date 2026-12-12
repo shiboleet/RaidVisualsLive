@@ -1,0 +1,7 @@
+## Interface: 11200
+## Title: RaidVisuals Live Controls
+## Notes: Live controls for RaidVisuals friendly and enemy AoE rings.
+## Author: Kitane
+## SavedVariables: RaidVisualsLiveDB
+RaidVisualsLive.lua
+RaidVisualsLiveUI.lua

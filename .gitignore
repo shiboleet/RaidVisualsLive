@@ -1,0 +1,6 @@
+Native/*.dll
+Native/*.lib
+Native/*.exp
+Native/*.obj
+Native/*.pdb
+*.log
