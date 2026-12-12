@@ -31,6 +31,7 @@ constexpr uintptr_t kLuaPushBoolean = 0x006F39F0;
 constexpr uintptr_t kEnumVisibleObjects = 0x00468380;
 constexpr uintptr_t kResolveObject = 0x00468460;
 constexpr uintptr_t kUnitReaction = 0x006061E0;
+constexpr uintptr_t kPlayUnitVisualKit = 0x0060EDF0;
 constexpr uintptr_t kDynamicLoaded = 0x005D52F0;
 constexpr uintptr_t kDynamicVtable = 0x0080AA80;
 constexpr uintptr_t kM2SetVisible = 0x00710C50;
@@ -55,6 +56,9 @@ using ResolveObject_t =
     void *(__fastcall *)(int typeMask, const char *debugName, uint32_t low, uint32_t high,
                          int priority);
 using UnitReaction_t = int(__thiscall *)(void *unit, void *other);
+using PlayUnitVisualKit_t = void(__fastcall *)(void *unit, void *unusedEdx, const uint8_t *spell,
+                                               const uint8_t *kit, uint32_t kind,
+                                               uint32_t oneShot);
 using DynamicLoaded_t = void(__thiscall *)(void *object, void *model);
 using ModelSetVisible_t = void(__thiscall *)(void *model, int visible);
 using ModelSetAlpha_t = void(__thiscall *)(void *model, float alpha);
@@ -88,6 +92,8 @@ DECLARE_SIGNATURE(kSigDynamicLoaded, 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x10, 0x8B, 0
                   0x50, 0x8B, 0xF1, 0xE8, 0xAE, 0xFE);
 DECLARE_SIGNATURE(kSigUnitReaction, 0x53, 0x8B, 0xDC, 0x83, 0xEC, 0x08, 0x83, 0xE4, 0xF8, 0x83,
                   0xC4, 0x04, 0x55, 0x8B, 0x6B, 0x04);
+DECLARE_SIGNATURE(kSigPlayUnitVisualKit, 0x53, 0x8B, 0xDC, 0x83, 0xEC, 0x08, 0x83, 0xE4, 0xF8,
+                  0x83, 0xC4, 0x04, 0x55, 0x8B, 0x6B);
 DECLARE_SIGNATURE(kSigSetVisible, 0x55, 0x8B, 0xEC, 0x8B, 0x81, 0xCC, 0x01, 0x00, 0x00, 0x85,
                   0xC0, 0x74, 0x0D, 0x8B, 0x45, 0x08);
 DECLARE_SIGNATURE(kSigSetAlpha, 0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x89, 0x81, 0x80, 0x01, 0x00,
@@ -104,6 +110,7 @@ static const Signature kSignatures[] = {
     SIGNATURE(kResolveObject, kSigResolveObject),
     SIGNATURE(kDynamicLoaded, kSigDynamicLoaded),
     SIGNATURE(kUnitReaction, kSigUnitReaction),
+    SIGNATURE(kPlayUnitVisualKit, kSigPlayUnitVisualKit),
     SIGNATURE(kM2SetVisible, kSigSetVisible),
     SIGNATURE(kM2SetAlpha, kSigSetAlpha),
 };
@@ -122,6 +129,9 @@ static uint8_t *g_trampoline = nullptr;
 static uint8_t g_detourOriginal[16]{};
 static size_t g_detourLength = 0;
 static LoadScriptFunctions_t g_loadScriptFunctionsOriginal = nullptr;
+static uint8_t *g_kitDetourTarget = nullptr;
+static uint8_t *g_kitTrampoline = nullptr;
+static PlayUnitVisualKit_t g_playUnitVisualKitOriginal = nullptr;
 static HMODULE g_module = nullptr;
 
 struct ClassificationCache {
@@ -287,6 +297,90 @@ Classification ClassifyDynamicObject(void *object) {
     return Classification::Unknown;
 }
 
+bool IsRaidVisualRingEffect(const uint8_t *record) {
+    if (record == nullptr)
+        return false;
+    const uint32_t id = *reinterpret_cast<const uint32_t *>(record);
+    return id >= 10013 && id <= 10019;
+}
+
+Classification ClassifyCasterGuid(uint64_t casterGuid) {
+    const void *manager = *reinterpret_cast<void *const *>(kLocalPlayerManager);
+    if (manager == nullptr)
+        return Classification::Unknown;
+    const uint64_t localGuid = *reinterpret_cast<const uint64_t *>(
+        static_cast<const uint8_t *>(manager) + kLocalPlayerGuidOffset);
+    if (casterGuid == localGuid)
+        return Classification::Friendly;
+    void *caster = Resolve(kUnitOrPlayerMask, casterGuid);
+    void *player = Resolve(kUnitOrPlayerMask, localGuid);
+    if (caster == nullptr || player == nullptr)
+        return Classification::Unknown;
+    return reinterpret_cast<UnitReaction_t>(kUnitReaction)(caster, player) >= 4
+               ? Classification::Friendly
+               : Classification::Enemy;
+}
+
+Classification ClassifyUnit(void *unit) {
+    if (unit == nullptr)
+        return Classification::Unknown;
+    const void *manager = *reinterpret_cast<void *const *>(kLocalPlayerManager);
+    if (manager == nullptr)
+        return Classification::Unknown;
+    const uint64_t localGuid = *reinterpret_cast<const uint64_t *>(
+        static_cast<const uint8_t *>(manager) + kLocalPlayerGuidOffset);
+    if (ObjectGuid(unit) == localGuid)
+        return Classification::Friendly;
+    void *player = Resolve(kUnitOrPlayerMask, localGuid);
+    if (player == nullptr)
+        return Classification::Unknown;
+    return reinterpret_cast<UnitReaction_t>(kUnitReaction)(unit, player) >= 4
+               ? Classification::Friendly
+               : Classification::Enemy;
+}
+
+void ApplyKitEffect(void *effect, void *owner) {
+    if (effect == nullptr)
+        return;
+    uint8_t *base = static_cast<uint8_t *>(effect);
+    void *model = *reinterpret_cast<void **>(base);
+    const uint8_t *record = *reinterpret_cast<const uint8_t **>(base + 0x20);
+    if (model == nullptr || record == nullptr)
+        return;
+    if (!IsRaidVisualRingEffect(record))
+        return;
+
+    const uint64_t casterGuid = *reinterpret_cast<const uint64_t *>(base + 0x10);
+    const Classification classification =
+        owner != nullptr ? ClassifyUnit(owner) : ClassifyCasterGuid(casterGuid);
+    const bool enabled =
+        classification == Classification::Unknown
+            ? true
+            : (classification == Classification::Friendly ? g_friendlyEnabled : g_enemyEnabled);
+    reinterpret_cast<ModelSetVisible_t>(kM2SetVisible)(model, 1);
+    reinterpret_cast<ModelSetAlpha_t>(kM2SetAlpha)(model, enabled ? g_opacity : 0.0f);
+    ++g_lastRefreshApplied;
+    if (!enabled)
+        ++g_lastRefreshHidden;
+    if (classification == Classification::Unknown)
+        ++g_lastRefreshUnknown;
+}
+
+void ApplyUnitKitEffects(void *unit) {
+    if (unit == nullptr)
+        return;
+    // CEffect::AddEffect links unit spell effects at +0xB4; the other lists
+    // cover the remaining engine-owned cast/aura collections.
+    const uintptr_t lists[] = {0xB4, 0xB50, 0xCE0};
+    for (const uintptr_t listOffset : lists) {
+        void *effect = *reinterpret_cast<void **>(static_cast<uint8_t *>(unit) + listOffset);
+        for (int index = 0; effect != nullptr && index < 512; ++index) {
+            ApplyKitEffect(effect, unit);
+            effect = *reinterpret_cast<void **>(static_cast<uint8_t *>(effect) + 0x8C);
+        }
+    }
+}
+
 void *LiveModel(void *object) {
     if (object == nullptr)
         return nullptr;
@@ -333,6 +427,9 @@ int __fastcall VisibleObjectThunk(void * /*context*/, void * /*unusedEdx*/, uint
     void *object = Resolve(kDynamicObjectMask, guid);
     if (object != nullptr)
         ApplyDynamicObject(object);
+    void *unit = Resolve(kUnitOrPlayerMask, guid);
+    if (unit != nullptr)
+        ApplyUnitKitEffects(unit);
     return 1;
 }
 
@@ -426,6 +523,19 @@ void __fastcall LoadScriptFunctionsHook() {
     RegisterLuaFunctions();
 }
 
+void __fastcall PlayUnitVisualKitHook(
+    void *unit, void *unusedEdx, const uint8_t *spell, const uint8_t *kit, uint32_t kind,
+    uint32_t oneShot) {
+    g_playUnitVisualKitOriginal(unit, unusedEdx, spell, kit, kind, oneShot);
+    if (kit == nullptr)
+        return;
+    const uint32_t kitId = *reinterpret_cast<const uint32_t *>(kit);
+    if (kitId != 10012 && kitId != 10019 && kitId != 10020) {
+        return;
+    }
+    ApplyUnitKitEffects(unit);
+}
+
 bool WriteRelativeJump(uint8_t *target, const uint8_t *destination, size_t patchLength) {
     DWORD oldProtect = 0;
     if (!VirtualProtect(target, patchLength, PAGE_EXECUTE_READWRITE, &oldProtect))
@@ -442,6 +552,36 @@ bool WriteRelativeJump(uint8_t *target, const uint8_t *destination, size_t patch
         target[i] = 0x90;
     VirtualProtect(target, patchLength, oldProtect, &oldProtect);
     FlushInstructionCache(GetCurrentProcess(), target, patchLength);
+    return true;
+}
+
+bool InstallKitHook() {
+    // The first six bytes are exactly complete instructions:
+    // push ebx; mov ebx,esp; sub esp,8. Never copy a partial instruction.
+    constexpr size_t kPatchLength = 6;
+    uint8_t *target = reinterpret_cast<uint8_t *>(kPlayUnitVisualKit);
+    g_kitDetourTarget = target;
+    g_kitTrampoline = static_cast<uint8_t *>(VirtualAlloc(
+        nullptr, 32, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+    if (g_kitTrampoline == nullptr) {
+        Log("Unable to allocate the unit visual-kit trampoline.");
+        return false;
+    }
+    std::memcpy(g_kitTrampoline, target, kPatchLength);
+    g_kitTrampoline[kPatchLength] = 0xE9;
+    *reinterpret_cast<int32_t *>(g_kitTrampoline + kPatchLength + 1) =
+        static_cast<int32_t>((target + kPatchLength) -
+                             (g_kitTrampoline + kPatchLength + 5));
+    FlushInstructionCache(GetCurrentProcess(), g_kitTrampoline, 32);
+    g_playUnitVisualKitOriginal =
+        reinterpret_cast<PlayUnitVisualKit_t>(g_kitTrampoline);
+    if (!WriteRelativeJump(target, reinterpret_cast<const uint8_t *>(&PlayUnitVisualKitHook),
+                           kPatchLength)) {
+        Log("Unable to install the unit visual-kit hook.");
+        VirtualFree(g_kitTrampoline, 0, MEM_RELEASE);
+        g_kitTrampoline = nullptr;
+        return false;
+    }
     return true;
 }
 
@@ -533,6 +673,10 @@ DWORD Install() {
     if (!InstallLoadScriptHook())
         return 1;
     if (!InstallDynamicHook()) {
+        RestoreLoadScriptHook();
+        return 1;
+    }
+    if (!InstallKitHook()) {
         RestoreLoadScriptHook();
         return 1;
     }
